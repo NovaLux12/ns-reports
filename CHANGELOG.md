@@ -9,11 +9,37 @@ docstring tracks the package version.
 
 Pump era. The tool was written for a CGM plus evening-injection history and
 reported `Total bolus: 0.0 U` for a week containing 40 meal boluses and 85
-corrections once the data started arriving from a pump. This release reads
-both vocabularies, adds pump state, and fixes four defects in the statistics
-themselves.
+corrections once the data started arriving from a pump.
+
+Three further defects in this release were found by reading Nightscout's own
+source and schema documentation rather than by running against the live
+instance — none were reachable from it, which is precisely why they survived.
 
 ### Fixed
+
+- **`srvModified` may be an ISO-8601 string.** It is *documented* as ISO-8601,
+  observed as epoch-ms, and absent on roughly a quarter of rows. `_as_float()`
+  returned `None` for a string, so the dedupe tiebreak silently became 0 and
+  "newest wins" degenerated to "first wins" — a duplicate would keep the stale
+  copy. Now read by `_as_epoch_ms()`, which accepts both.
+- **`SAFE_BASAL` was counted as full closed loop.** Medtronic's
+  `therapyAlgorithmState.autoModeShieldState` is `FEATURE_OFF` / `AUTO_BASAL` /
+  `SAFE_BASAL`, and `SAFE_BASAL` means *engaged but delivering a safe fallback* —
+  tied to "waiting for calibration". Counting it as active overstated control.
+  Measured: 4 of 300 auto-mode rows on a live 780G. Now reported separately as
+  `smartguard_fallback_percent`.
+- **A profile in mg/dL would have made every reading a severe low.**
+  `target_low: 4.0` and `target_low: 97` are the same clinical setting in
+  different units, and **nothing inside `profile.store` reliably distinguishes
+  them** — `units` is usually absent. Taking 97 at face value against mmol/L
+  readings set a 97–180 range, every reading read as a low, and time-in-range
+  collapsed to 0%. A target above 30 can only be mg/dL (30 mmol/L is 540 mg/dL,
+  which no upper target reaches, and no lower target in mg/dL is below 70), so
+  such values are converted and `target_units_converted` records it.
+
+- **The docstring no longer implies `enteredinsulin` is standard.** It is not in
+  Nightscout's documented v1 treatment schema — it is a Care Portal *form field*
+  name that some writers emit. Used when present, never depended on.
 
 - **Pump boluses were not counted at all.** Only `Insulin` / `Bolus` were
   recognised, which is the household MDI vocabulary. CareLink-bridge writes
@@ -124,13 +150,31 @@ themselves.
 - Still not published to PyPI. Install from git
   (`pipx install git+https://github.com/NovaLux12/ns-reports.git`).
 
+### Documentation
+
+- README restructured around the actual problem — a mixed-vintage database that
+  reports zeros rather than failing — with **five diagrams**: writer→eventType
+  map, the `Sleep`/dedupe decision path, the fetch sequence, an ER diagram of the
+  four collections, and the basal-source branch.
+- **The disclaimer moved above the fold** and given the clauses the T1D projects
+  actually use: regulatory status, named failure mode and fallback, no warranty,
+  no affiliation. Research was blunt — Loop, AndroidAPS and Nightscout all
+  headline theirs, and a small-italic footer is the first thing stripped by
+  scrapers and package indexes.
+- USER-GUIDE gained two diagrams a reader actually needs: **which number do you
+  want** (four questions → the field that answers each) and
+  **readings-versus-episodes**, the distinction people trip over.
+
 ### CI and docs
 
 - CI runs the shared `NovaLux12/.github` reusable workflow on a
   Python **3.9–3.13** matrix, so the declared floor is the floor actually
-  tested rather than merely claimed.
-- `USER-GUIDE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
-  and `.github/CODEOWNERS` added.
+  tested rather than merely claimed. The shared workflow's runner image had to
+  be pinned to `ubuntu-24.04`: `ubuntu-latest` moved to 26.04, which publishes
+  no CPython 3.9 prebuild, so the 3.9 job could not start at all.
+- `USER-GUIDE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
+  `.github/CODEOWNERS`, **issue forms**, a **PR template**, a **nightly live
+  smoke test** and a **stale bot** added.
 - README install/usage/dev sections polished; Loopwise Health banner and
   footer added.
 - The user guide no longer claims the suite only runs on 3.11–3.13, which
