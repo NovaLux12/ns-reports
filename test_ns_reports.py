@@ -275,6 +275,41 @@ class TreatmentDedupeTest(unittest.TestCase):
         self.assertAlmostEqual(r["bolus_units"], 4.1)   # one dose, not three
 
 
+class LevelTwoBandTest(unittest.TestCase):
+    """Level-2 bands and coverage, per the international consensus.
+
+    Battelino et al. 2019 (Diabetes Care 42:1593) Table 2: below 3.0 mmol/L and
+    above 13.9 mmol/L are the clinically significant excursions. Reporting only
+    3.9/10 hides how far past the target a week went.
+    """
+
+    def test_very_low_and_very_high_thresholds(self):
+        now = _utc(2026, 8, 18)
+        entries = [
+            {"date": _ms(2026, 8, 17, 9, 0), "sgv": 50},    # 2.78 — very low
+            {"date": _ms(2026, 8, 17, 9, 5), "sgv": 60},    # 3.33 — low, not L2
+            {"date": _ms(2026, 8, 17, 9, 10), "sgv": 108},  # 6.0  — in range
+            {"date": _ms(2026, 8, 17, 9, 15), "sgv": 250},  # 13.9 — boundary
+            {"date": _ms(2026, 8, 17, 9, 20), "sgv": 270},  # 15.0 — very high
+        ]
+        r = build_report(entries, [], days=7, now=now)
+        self.assertEqual(r["very_lows"], 1)
+        self.assertEqual(r["very_highs"], 1)
+        self.assertEqual(r["lows"], 2)      # both 50 and 60 are level 1
+        self.assertEqual(r["highs"], 2)     # 13.9 is in range, 15.0 is not
+
+    def test_coverage_is_reported_and_bounded(self):
+        now = _utc(2026, 8, 18)
+        entries = [{"date": _ms(2026, 8, 17, 9, m), "sgv": 108} for m in range(0, 60, 5)]
+        r = build_report(entries, [], days=7, now=now)
+        self.assertGreater(r["coverage_percent"], 0)
+        self.assertLessEqual(r["coverage_percent"], 100)
+
+    def test_coverage_is_zero_with_no_data(self):
+        r = build_report([], [], days=7, now=_utc(2026, 8, 18))
+        self.assertEqual(r["coverage_percent"], 0)
+
+
 class BoundaryTest(unittest.TestCase):
     """The 70 mg/dL off-by-one: a reading that DISPLAYS 3.9 must BE in range.
 
@@ -747,7 +782,8 @@ class BuildReportTest(unittest.TestCase):
             set(r.keys()),
             {"window_days", "start_date", "end_date", "readings", "avg_bg_mmol",
              "std_dev_mmol", "gmi_percent", "cv_percent", "time_in_range_percent",
-             "lows", "highs", "target_low", "target_high", "target_source",
+             "lows", "highs", "very_lows", "very_highs", "coverage_percent",
+             "target_low", "target_high", "target_source",
              "target_units_converted",
              "timezone", "duplicates_removed", "duplicate_treatments_collapsed",
              "hypo_episodes", "hyper_episodes", "carbs_grams", "carbs_by_type",

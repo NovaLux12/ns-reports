@@ -95,6 +95,19 @@ MGDL_TO_MMOL = 18.0
 DEFAULT_TARGET_LOW = 3.9
 DEFAULT_TARGET_HIGH = 10.0
 
+# Level-2 bands, from the same consensus (Battelino et al. 2019, Diabetes Care
+# 42:1593, Table 2). Level 1 is the target range above; level 2 is the clinically
+# significant excursion: below 3.0 mmol/L ("clinically significant hypoglycaemia")
+# and above 13.9 mmol/L. Reported because they are the thresholds a clinician
+# acts on, and a weekly report that only shows 3.9/10 hides how far past them a
+# week went.
+LEVEL2_LOW = 3.0
+LEVEL2_HIGH = 13.9
+
+# The consensus also sets a variability target, and printing the number without
+# the expectation beside it invites the wrong conclusion.
+CV_TARGET = 36.0
+
 # A gap longer than this between readings ends an episode. 30 minutes is two
 # missed 5-minute slots: long enough that a single dropped packet does not
 # split one hypo into two, short enough that two genuinely separate events an
@@ -929,6 +942,13 @@ def _bg_stats(bgs_mmol: list, low: float, high: float) -> dict:
         "tir": tir,
         "lows": sum(1 for b in bgs_mmol if is_low(b, low)),
         "highs": sum(1 for b in bgs_mmol if is_high(b, high)),
+        "very_lows": sum(1 for b in bgs_mmol if b < (LEVEL2_LOW - EPSILON)),
+        "very_highs": sum(1 for b in bgs_mmol if b > (LEVEL2_HIGH + EPSILON)),
+        # Share of the window that actually carries data. The consensus asks for
+        # 14 days at >=70% sensor active before a TIR is read as representative;
+        # a 7-day window systematically under-samples hypoglycaemia, which is
+        # episodic. Printing TIR without this invites over-reading it.
+        "coverage_percent": 0.0,
     }
 
 
@@ -963,6 +983,12 @@ def build_report(entries: list, treatments: list, days: int,
 
     bgs_mmol = entry_series(windowed)
     stats = _bg_stats(bgs_mmol, low, high)
+
+    # Coverage: how much of the requested window actually carries readings.
+    # Expected slots assume a 5-minute sensor; a coarser one is not wrong, it is
+    # just a different device, so this is a floor rather than a verdict.
+    expected_slots = max(days * 24 * 60 / 5.0, 1.0)
+    coverage = round(min(100.0, len(bgs_mmol) / expected_slots * 100.0), 0)
     hypo_episodes, hyper_episodes = count_episodes(windowed, low, high)
 
     delivered_basal = basal_total(treatments)
@@ -986,6 +1012,9 @@ def build_report(entries: list, treatments: list, days: int,
         "time_in_range_percent": round(stats["tir"]),
         "lows": stats["lows"],
         "highs": stats["highs"],
+        "very_lows": stats["very_lows"],
+        "very_highs": stats["very_highs"],
+        "coverage_percent": coverage,
         "target_low": low,
         "target_high": high,
         "target_source": "profile" if profile.get("found") else "default",
@@ -1046,22 +1075,32 @@ def _render_text_report(report: dict, bgs_mmol: list,
         f"({report['window_days']} {_plural(report['window_days'], 'day')}, "
         f"{report['timezone']})"
     )
-    readings = f"  Readings: {report['readings']}"
+    readings = (f"  Readings: {report['readings']} "
+                f"({report['coverage_percent']:.0f}% of expected)")
     if report["duplicates_removed"]:
         readings += f" ({report['duplicates_removed']} duplicate timestamps collapsed)"
 
+    summary = (
+        f"  {report['avg_bg_mmol']:.1f} mmol/L avg · "
+        f"TIR {report['time_in_range_percent']}% · "
+        f"CV {report['cv_percent']}% · "
+        f"GMI {report['gmi_percent']}%"
+    )
     lines = [
         header,
+        summary,
         readings,
         f"  Average:  {report['avg_bg_mmol']:.1f} mmol/L",
         f"  GMI: {report['gmi_percent']}%",
         f"  Std dev:  {report['std_dev_mmol']:.1f} mmol/L",
-        f"  CV: {report['cv_percent']}%",
+        f"  CV: {report['cv_percent']}% (consensus target <={CV_TARGET:g}%)",
         f"  Time in range ({low:g}–{high:g} mmol/L): {report['time_in_range_percent']}%",
         f"  Lows ({low_label}): {report['lows']} readings in "
         f"{report['hypo_episodes']} {_plural(report['hypo_episodes'], 'episode')}",
         f"  Highs ({high_label}): {report['highs']} readings in "
         f"{report['hyper_episodes']} {_plural(report['hyper_episodes'], 'episode')}",
+        f"  Level 2 (<{LEVEL2_LOW:g} / >{LEVEL2_HIGH:g}): "
+        f"{report['very_lows']} very low, {report['very_highs']} very high",
         f"  Carbs: {report['carbs_grams']} g"
         + (
             " (" + " · ".join(f"{k.lower()} {v}" for k, v in report["carbs_by_type"].items()) + ")"
