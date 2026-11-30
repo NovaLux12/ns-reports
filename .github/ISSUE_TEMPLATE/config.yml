@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/NovaLux12/ns-reports/blob/main/SECURITY.md
+    about: Do NOT open a public issue for a vulnerability or for anything containing real health data. See SECURITY.md for the private channel.
+  - name: Usage help / "how do I read this number?"
+    url: https://github.com/NovaLux12/ns-reports/blob/main/USER-GUIDE.md
+    about: The user guide explains every field in the report. Questions about your own diabetes belong with your clinical team, not this issue tracker.
+  - name: Nightscout itself is broken
+    url: https://github.com/nightscout/cgm-remote-monitor/issues
+    about: If Nightscout's web UI also shows the problem, it is usually Nightscout, not this tool.

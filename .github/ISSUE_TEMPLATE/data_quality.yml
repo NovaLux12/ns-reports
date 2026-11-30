@@ -1,0 +1,67 @@
+name: Data quality report
+description: A number is plausible-looking but wrong (duplicates, mis-schema, missing rows)
+title: 'data: '
+labels: ['bug', 'data-quality', 'needs-reproduction']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For the failures where nothing crashes and the output *looks* fine.
+        A total that is quietly 3x too high, a row that is silently dropped, an
+        event type nobody recognises. These are the most expensive bugs in a
+        reporting tool, because the report is believed.
+
+        **Do not paste real health data.** Describe the shape of the problem and
+        redact the values.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What number is wrong, and by how much?
+      description: |
+        "Bolus reads 146.2 U for a day whose pump never showed more than 13.4 U
+        on board" is the kind of sentence this field wants.
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How did you establish the true value?
+      description: |
+        An independent source is the whole value of this report. The pump's own
+        IOB, another tool, a hand count — say which, so the next reader can
+        judge it.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: shape
+    attributes:
+      label: What does it look like?
+      multiple: true
+      options:
+        - 'Over-counted — the same thing counted more than once'
+        - 'Under-counted — rows missing or truncated'
+        - 'Unrecognised — an event type or field nobody reads'
+        - 'Wrong conversion — units, timezone, rounding'
+        - 'Impossible — the value cannot be true'
+    validations:
+      required: true
+
+  - type: textarea
+    id: query
+    attributes:
+      label: The query or command that shows it
+      description: With the hostname redacted.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirm
+      options:
+        - label: This is reproducible, not a one-off reading I disliked.
+          required: true

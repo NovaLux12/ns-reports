@@ -1,0 +1,59 @@
+name: Feature request
+description: A number or a view this tool should show and does not
+title: 'feat: '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Read this first.** This tool *displays* data a person then acts on. It
+        must never dose, suggest a dose, adjust insulin, or tell anyone what
+        their glucose "should" be. Requests for advice are declined, not
+        discussed — see `CONTRIBUTING.md`.
+
+        It also has **no runtime dependencies, ever**, and that is the point:
+        it has to keep working on whatever Python a person's machine has, for
+        years, with nobody maintaining it. A request that needs a library is a
+        different project.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What can you not currently tell from the report?
+      description: |
+        Describe the question you have, not the feature. "I want to know whether
+        my corrections are working" is a better start than "add an ISF column".
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would show it?
+      description: A field, a line, a section. Rough is fine.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - 'area: totals — bolus, basal or carbs'
+        - 'area: schema — event types and fields'
+        - 'area: profile — targets, timezone, scheduled basal'
+        - 'area: devicestatus — the pump block'
+        - 'area: docs'
+        - 'Not sure'
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirms
+    attributes:
+      label: Confirm
+      options:
+        - label: This does not ask the tool to recommend, calculate or adjust an insulin dose.
+          required: true
+        - label: This can be done with the Python standard library alone.
+          required: true
