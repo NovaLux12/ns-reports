@@ -1,3 +1,4 @@
 include ns-reports.py
 include README.md
+include CHANGELOG.md
 include LICENSE

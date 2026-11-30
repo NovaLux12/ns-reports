@@ -35,13 +35,11 @@ You need all of these:
 - **Python 3.9 or newer** (`python3 --version` to check), **`git`**, and
   read access to the data — the script only ever reads.
 
-The packaging metadata declares `requires-python = ">=3.9"`, so 3.9 is
-the floor the package claims. The automated test suite, however, only
-runs on **3.11, 3.12 and 3.13** (see `.github/workflows/ci.yml`), so
-those three are the versions actually exercised on every commit. The code
-uses nothing newer than 3.9 features, so 3.9 and 3.10 should work — but
-if you have a choice, use 3.11 or newer. Standard library only: nothing
-else to install, no build step.
+The packaging metadata declares `requires-python = ">=3.9"`, and the
+automated test suite runs on **3.9, 3.10, 3.11, 3.12 and 3.13** (see
+`.github/workflows/ci.yml`), so the declared floor is the floor actually
+exercised on every commit. Standard library only: nothing else to install,
+no build step.
 
 ## Install
 
@@ -91,6 +89,7 @@ python3 ns-reports.py                          # last 7 days, text
 python3 ns-reports.py --days 14                # last fortnight
 python3 ns-reports.py --days 7 --json          # one JSON object
 python3 ns-reports.py --url https://ns.example.com --days 30
+python3 ns-reports.py --tz Europe/London       # force a timezone for day boundaries
 ```
 
 | Flag | Default | What it does |
@@ -98,63 +97,115 @@ python3 ns-reports.py --url https://ns.example.com --days 30
 | `--url` | `NS_URL`, else `http://127.0.0.1:1337` | Base URL of the instance |
 | `--days` | `7` | Lookback window, in days |
 | `--json` | off | Emit a single JSON object instead of text |
+| `--tz` | the profile's timezone, else UTC | IANA name for day boundaries |
+| `--timeout` | `30` | Per-request timeout, in seconds |
+| `--version` | — | Print the version and exit |
 
-Each run makes two requests — entries and treatments — with a 30-second
-timeout each, asking for up to 10 000 records per request. There is no
-retry logic: a request that fails fails the run.
+Each run makes four requests — entries, treatments, profile and devicestatus —
+with a 30-second timeout each. Entries and treatments are **paged**, 10 000
+records at a time, until the server returns a short page; before that, a long
+window on a pump silently lost the overflow. The profile and devicestatus
+requests are optional: if either fails, the report prints a warning and carries
+on with the defaults, because the glucose half does not depend on them. A
+failure on entries or treatments ends the run with the URL in the message.
 
 ## Reading the report
 
-A text run prints a block like this (these are the numbers from the
-sample output in [README.md](./README.md); yours will differ):
+A text run on a pump-fed Nightscout prints a block like this (illustrative
+numbers; yours will differ):
 
 ```
-Nightscout report: 2026-08-11 → today (7 days)
-  Readings: 2009
+Nightscout report: 2026-08-11 → 2026-08-18 (7 days, Europe/London)
+  Readings: 2009 (2 duplicate timestamps collapsed)
   Average:  8.7 mmol/L
   GMI: 7.2%
   Std dev:  3.2 mmol/L
   CV: 36%
-  Time in range: 65%
-  Lows (<3.9): 96
-  Highs (>10): 610
-  Total basal: 50.0 U
-  Total bolus: 120.5 U
+  Time in range (3.9–10 mmol/L): 65%
+  Lows (<3.9): 96 readings in 21 episodes
+  Highs (>10): 610 readings in 34 episodes
+  Carbs: 1140 g
+  Total bolus: 120.5 U (meal bolus 88.2 · correction bolus 32.3)
+  Total basal: not recorded (pump rate 28.8 U/day → 201.6 U scheduled)
+
+  Pump (MMT-1885 6.63V): SmartGuard active 74.0% of the window, first seen 2026-08-11 06:59
+    reservoir 142.5 U (min 84.5 U) · battery 100% · sensor 278 h left
 ```
 
 | Metric | What it means |
 |---|---|
-| `Readings` | Sensor values in the window. Every number below comes from these, so this is your sanity check that data arrived. |
+| `Readings` | Sensor values in the window, after duplicate timestamps are collapsed. Every number below comes from these, so this is your sanity check that data arrived. |
 | `Average` | Mean glucose in mmol/L, one decimal place. |
 | `GMI` | Glucose Management Indicator: `3.31 + 0.02392 × mean(mg/dL)`, the ADA 2018 formula. An estimate of HbA1c derived from your average glucose, not a lab result. |
 | `Std dev` | Population standard deviation of the readings, in mmol/L. Some other tools average per-day standard deviations instead, which gives a different number. |
 | `CV` | Coefficient of variation: std dev ÷ mean × 100, as a whole percent. The same variability idea, but relative to your average, so it compares across people and weeks. |
-| `Time in range` | Percentage of readings between 3.9 and 10.0 mmol/L inclusive. The daily table uses the same range, bucketed by **UTC** day, oldest first; days with no data are absent rather than shown as zeros. |
-| `Lows` / `Highs` | Counts of readings below 3.9 and above 10.0 mmol/L — **readings, not episodes**, so one long hypo that produced six readings counts six times. Both thresholds are fixed; there is no flag to change them. |
-| `Total basal` / `Total bolus` | Insulin units summed from the treatments endpoint — see below. |
+| `Time in range` | Percentage of readings inside the target range, inclusive. The range comes from your active Nightscout profile (`target_low`/`target_high`) when the instance has one; otherwise 3.9–10.0 mmol/L. Days are bucketed in the **profile's timezone** (UTC as a fallback, or whatever `--tz` says), oldest first; days with no data are absent rather than shown as zeros. |
+| `Lows` / `Highs` | **Readings** past the threshold, and, after `in N episodes`, the number of separate runs. One long hypo that produced six readings is six readings but one episode; two hypos hours apart are two. An episode ends when readings return in range or a gap longer than 30 minutes appears. |
+| `Carbs` | Total grams recorded in the window, summed once per treatment. An estimate of intake, not a measure of it. |
+| `Total bolus` | Units from every bolus event type, with a per-type breakdown beside it. See below. |
+| `Total basal` | Units from basal *treatments*. A pump records none — see below — so on a pump this line instead quotes the profile's scheduled rate. |
 
 Below the totals sit the five lowest and five highest readings in the
 window, in mmol/L.
 
-`--json` prints exactly the same numbers as one JSON object on one line,
-with keys `window_days`, `start_date`, `end_date`, `readings`,
-`avg_bg_mmol`, `std_dev_mmol`, `gmi_percent`, `cv_percent`,
-`time_in_range_percent`, `lows`, `highs`, `basal_units`, `bolus_units`
-and `daily` (an array of `date`, `readings`, `avg_bg_mmol`, `tir_percent`,
-`lows`, `highs`), which pipes neatly into `jq`:
+`--json` prints exactly the same numbers as one JSON object on one line —
+`window_days`, `start_date`, `end_date`, `readings`, `avg_bg_mmol`,
+`std_dev_mmol`, `gmi_percent`, `cv_percent`, `time_in_range_percent`,
+`lows`, `highs`, `target_low`, `target_high`, `target_source`, `timezone`,
+`duplicates_removed`, `duplicate_treatments_collapsed`, `hypo_episodes`,
+`hyper_episodes`, `carbs_grams`, `carbs_by_type`,
+`basal_units`, `basal_source`, `basal_scheduled_units`, `bolus_units`,
+`bolus_by_type`, `daily` (an array of `date`, `readings`, `avg_bg_mmol`,
+`tir_percent`, `lows`, `highs`) and `pump` (a block, or `null`). Every key is
+present on every run, so a filter never has to guess. It pipes into `jq`:
 
 ```bash
 python3 ns-reports.py --json | jq '{avg: .avg_bg_mmol, tir: .time_in_range_percent}'
+python3 ns-reports.py --json | jq '.bolus_by_type'
+python3 ns-reports.py --json | jq '.pump.smartguard_active_percent'
 ```
 
-Basal and bolus are summed from treatments, not read from your pump.
-Matched event types are `Insulin` / `Bolus` for bolus and
-`Temp Basal` / `Basal` for basal, with the dose read from the `insulin`
-field, falling back to the legacy `amount` field. Notes, carb corrections
-and meals are ignored, and no entry is counted in both totals. If no
-basal entries appear in the window the report says
-`Total basal: 0.0 U (no basal entries in window)` rather than a silent
-zero.
+### Insulin, and the two vocabularies
+
+Boluses are summed across every event type Nightscout uses, because a mixed
+history carries more than one:
+
+- **`Insulin`, `Bolus`** — the household MDI scripts, dose in `insulin`.
+- **`Meal Bolus`, `Correction Bolus`, `Snack Bolus`** — what CareLink-bridge
+  writes from a pump. Carbs and insulin sit on the same `Meal Bolus` record.
+- **`Combo Bolus`** — a dual-wave dose. Counted from its **total**
+  (`enteredinsulin`, or `insulin` + `relative` × `duration` ÷ 60), because
+  `insulin` alone is only the immediate share and drops the whole extended tail.
+
+Notes, carb-only corrections and BG checks contribute no insulin and are
+ignored by the totals. No entry is counted in both totals.
+
+### Re-sent treatments
+
+Nightscout dedups a re-posted treatment by `_id`, so a genuine duplicate is not
+a duplicate row — it is a **new** row whose `_id` moved because the sender
+derived that id from a field that changed. One breakfast can therefore appear
+several times, each row with its own identifier, and summing them multiplies
+the dose.
+
+The report collapses two rows that share an event type, an insulin value **and**
+a carb value within 120 seconds, keeps the earliest (when the event happened),
+and prints how many it collapsed on the `Total bolus` line. On a pump-fed
+instance that number is worth reading: re-sends are a sender problem, not a
+data-entry one, and a sudden rise means the sender started churning.
+
+The test is deliberately narrow so it cannot merge real doses: different
+insulin, different carbs or a different type are never collapsed, and two
+identical doses an hour apart are both kept. It cannot tell two genuinely
+identical doses seconds apart from one dose recorded twice — nothing in the
+record can, because the record is identical.
+
+**Basal is different on a pump.** A pump does not record basal delivery as a
+treatment, and CareLink does not expose it at all, so `Total basal` reads
+`not recorded` and the line quotes the profile's scheduled rate instead. That
+figure is what the profile *asks for*, over the whole window, at the current
+rate; it is not what was delivered and it is not what SmartGuard actually gave.
+The two are never added together — `basal_source` says which one the number is.
 
 ## Troubleshooting
 
@@ -173,15 +224,27 @@ zero.
   returned nothing — an empty window or the wrong instance. Open
   `/api/v1/entries.json?count=1` in a browser and confirm it returns JSON,
   then try `--days 30`.
-- **Basal and bolus both `0.0 U`** — the treatments query filters on
-  `created_at`, not the `date` epoch field, because the household logging
-  scripts that write these records never set `date`. Treatments written by
-  anything that only sets `date` match nothing. Verified against a live
-  instance on 2026-08-18.
-- **A `URLError` traceback** — the script handles HTTP error responses
-  (`HTTP <code> from <url>`, exit 1) but not transport failures. A refused
-  connection, DNS failure or 30-second timeout surfaces as an uncaught
-  exception. Retry, or check the URL and your network.
+- **Bolus `0.0 U` while the app clearly shows boluses** — check `readings`
+  first: a zero bolus with zero readings means the treatments query matched
+  nothing, and the query filters on `created_at`, not the `date` epoch field,
+  because the household logging scripts never set `date`. If readings are
+  present and bolus is still zero, your event types are outside the recognised
+  set — open an issue with the `eventType` values, without patient data.
+- **Basal `not recorded` on a pump** — expected. It means no basal
+  *treatments* exist in the window, which is what a pump looks like; the line
+  quotes the profile schedule instead, and `basal_source` is
+  `profile_schedule`.
+- **`cannot reach <url>: …`** — a transport failure: refused connection, DNS
+  failure or a 30-second timeout. The message names the URL that failed.
+  Retry, or check the address and your network. Increase `--timeout` on a slow
+  link.
+- **`HTTP 401` on the profile or devicestatus request only** — those two are
+  optional, so the report prints a warning and continues with default targets
+  and no pump block. If the warning appears on a pump-fed instance, the API
+  secret is wrong and the totals will be zero as well.
+- **A `pump` block that is `null`** — the instance has no devicestatus rows in
+  the window (a CGM-only setup), or that request failed. The glucose half is
+  unaffected.
 - **The numbers look too low** — check `Readings` first. Gaps where your
   uploader was offline are not filled in, so averages describe only the
   hours actually recorded.
@@ -201,6 +264,21 @@ nothing else. There is no code path that writes.
 
 **Why is everything in mmol/L?** Nightscout stores mg/dL; the script
 divides by 18 for display and range checks. There is no unit flag.
+
+**Why are there two low numbers?** They answer different questions. `Lows`
+counts readings, which is what a percentage or a risk score needs; `in N
+episodes` counts separate events, which is what a person asking "how many
+hypos did I have" means. One long low is many readings and one episode.
+
+**Does it count duplicate readings twice?** No. Two readings on the same
+timestamp are collapsed to one (the newest `srvModified`) before any
+arithmetic, and `duplicates_removed` says how many were dropped. Without
+that, a re-uploaded batch or a device handover weights those minutes twice in
+every average.
+
+**Is `Total bolus` my total daily insulin?** No. It is bolus only, over the
+whole window. On a pump the basal is not in Nightscout at all, so there is no
+total daily dose here — and this tool does not compute one.
 
 **Is GMI the same as my HbA1c?** It is an estimate from average glucose
 using the ADA 2018 formula, not a blood test. The two will not always

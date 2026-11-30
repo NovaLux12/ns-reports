@@ -4,7 +4,7 @@
 
 > **Part of [Loopwise Health](https://loopwise.uk)** — open diabetes infrastructure (CareLink bridge, Nightscout MCP, reporting toolkit) plus a Claude-powered layer for briefs, reports, and triage.
 
-Weekly Nightscout report generator (v0.2.0). Fetches last 7 days of BG entries + treatments, then prints a compact text report. Zero dependencies — Python stdlib only.
+Weekly Nightscout report generator (v0.3.0). Fetches the last N days of BG entries, treatments and pump state, then prints a compact text report. Zero dependencies — Python stdlib only.
 
 ## Install
 
@@ -30,16 +30,22 @@ Requires Python 3.9+ (tested on 3.11–3.13). No third-party deps.
 python3 ns-reports.py [--url http://127.0.0.1:1337] [--days 7] [--json]
 ns-reports --days 7 --json > report.json
 python3 ns-reports.py --url https://your-ns.example.com --days 14
+python3 ns-reports.py --days 30 --tz Europe/London
 ```
 
 Reads `NS_URL` from env (default `http://127.0.0.1:1337`) and `NS_ENV` for the path to your Nightscout `.env` file (e.g. `~/.nightscout.env` containing `API_SECRET`).
 
 ```
 $ python3 ns-reports.py --help
-usage: ns_reports.py [-h] [--url URL] [--days DAYS] [--json]
-  --url URL    Nightscout base URL (default: NS_URL env or http://127.0.0.1:1337)
-  --days DAYS  Lookback window (default: 7)
-  --json       Emit a single JSON object instead of text
+usage: ns-reports.py [-h] [--url URL] [--days DAYS] [--json] [--tz TZ]
+                     [--timeout TIMEOUT] [--version]
+
+  --url URL            Nightscout base URL (default: NS_URL env or http://127.0.0.1:1337)
+  --days DAYS          Lookback window (default: 7)
+  --json               Emit a single JSON object instead of text
+  --tz TZ              IANA timezone for day boundaries (default: the profile's, else UTC)
+  --timeout TIMEOUT    Per-request timeout in seconds (default: 30)
+  --version            Print the version and exit
 ```
 
 `--json` prints a single JSON object instead of text:
@@ -57,26 +63,84 @@ usage: ns_reports.py [-h] [--url URL] [--days DAYS] [--json]
   "time_in_range_percent": 65,
   "lows": 96,
   "highs": 610,
-  "basal_units": 50.0,
+  "target_low": 3.9,
+  "target_high": 10.0,
+  "target_source": "default",
+  "timezone": "UTC",
+  "duplicates_removed": 0,
+  "duplicate_treatments_collapsed": 2,
+  "hypo_episodes": 21,
+  "hyper_episodes": 34,
+  "carbs_grams": 1140,
+  "carbs_by_type": {"meal bolus": 895, "carb correction": 202, "meal": 43},
+  "basal_units": 0.0,
+  "basal_source": "profile_schedule",
+  "basal_scheduled_units": 201.6,
   "bolus_units": 120.5,
+  "bolus_by_type": {"meal bolus": 88.2, "correction bolus": 32.3},
   "daily": [
     {"date": "2026-08-11", "readings": 287, "avg_bg_mmol": 8.1, "tir_percent": 62, "lows": 12, "highs": 84}
-  ]
+  ],
+  "pump": {
+    "device": "connect-ngp",
+    "model": "MMT-1885",
+    "software": "6.63V",
+    "smartguard_active_percent": 74.0,
+    "states_seen": {"AUTO_BASAL": 74.0, "FEATURE_OFF": 26.0},
+    "reservoir_units_now": 142.5,
+    "reservoir_units_min": 84.5,
+    "reservoir_units_mean": 168.2,
+    "battery_percent_now": 100,
+    "battery_percent_min": 100,
+    "uploader_battery_percent_min": 10,
+    "sensor_remaining_hours": 278.0,
+    "smartguard_since": "2026-08-11T06:59:42+00:00",
+    "suspend_episodes": 2,
+    "rows": 1174
+  }
 }
 ```
+
+`pump` is `null` on a CGM-only instance, and the whole block is omitted when
+devicestatus is unavailable. Every key is present on every run, so a `jq`
+filter never has to guess whether a field exists.
 
 ## Output
 
 - Average BG, GMI (ADA 2018), standard deviation, CV%
-- Time in range (3.9–10.0 mmol/L)
-- Hypo/hyper counts and extremes
-- Total basal and bolus (from treatments)
-- Daily breakdown (per UTC day: readings, avg, TIR%, lows, highs)
+- Time in range, using the active profile's target range when the instance has
+  one, else the consensus 3.9–10.0 mmol/L
+- Low/high **readings** and **episodes** — a six-reading hypo is six readings
+  and one episode
+- Carbs with a per-type breakdown, total bolus with a per-type breakdown, and basal
+- Re-sent treatments collapsed, with the count shown
+- Pump state when devicestatus exists: SmartGuard time, reservoir, battery,
+  sensor hours, suspend episodes
+- Daily breakdown (readings, avg, TIR%, lows, highs) on **local** days, not UTC
+- Duplicate-timestamp readings collapsed before any arithmetic, and counted
 
-Treatment totals use the schema written by the household logging scripts
-(`ns-log-insulin`): bolus entries are `eventType` `Insulin`/`Bolus` and basal
-entries are `Temp Basal`/`Basal`, with the dose in the `insulin` field
-(falling back to legacy `amount`). Entries are never double-counted.
+### Treatment schemas understood
+
+Nightscout is a mixed-vintage database — the same collection holds records from
+several eras of tooling, and a report that knows only one of them reports zeros:
+
+| Era | Bolus types | Basal types | Notes |
+|---|---|---|---|
+| Household MDI scripts (`ns-log-insulin`) | `Insulin`, `Bolus` | `Temp Basal`, `Basal` | Dose in `insulin`, legacy fallback `amount` |
+| CareLink-bridge (pump) | `Meal Bolus`, `Correction Bolus`, `Snack Bolus`, `Combo Bolus` | — | Carbs + insulin on `Meal Bolus` |
+| Loop / AAPS | `Combo Bolus` | `Temp Basal` | Care Portal shape: `duration`, `splitNow`, `splitExt` |
+
+A `Combo Bolus` is counted from its **total**, not its immediate share:
+`enteredinsulin` when present, else `insulin` + `relative × duration ÷ 60`. Counting
+`insulin` alone silently drops the entire extended tail of a dual-wave dose.
+
+**A pump records no basal treatments** — CareLink does not expose basal delivery at
+all. `basal_units` therefore stays 0.0 on a pump and `basal_source` says
+`profile_schedule`, with `basal_scheduled_units` quoting what the profile's rate
+schedule *asks for* over the window. Scheduled is not delivered; the two are never
+added together.
+
+No entry is counted in both totals, and every treatment document is summed once.
 
 ## Development
 
