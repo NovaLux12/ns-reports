@@ -5,6 +5,32 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for the
 **package** version. The `version` string inside the report's own
 docstring tracks the package version.
 
+## v0.3.1 — 2026-11-30
+
+### Fixed
+
+- **The 70 mg/dL low boundary was off by one.** A reading of 70 mg/dL is
+  3.8889 mmol/L and *displays* as `3.9`, but a plain comparison against 3.9
+  called it a low — so the number on the axis and the classification disagreed.
+  180 divides exactly, which is why only the bottom edge was wrong. Measured:
+  **41 such readings in a 90-day window.** Now a reading that rounds to the
+  boundary IS the boundary, and `is_low`/`is_high` are exact complements of
+  `in_range`, asserted over every integer 60-200 mg/dL.
+
+  A test was also wrong: the daily-breakdown fixture used 70 mg/dL and asserted
+  it was a low, encoding the bug it should have caught.
+
+### Added
+
+- **Level-2 bands** (Battelino 2019, Table 2): below 3.0 and above 13.9 mmol/L.
+  Live 7-day run: 1 very low, 473 very high — invisible in the 3.9/10 counts.
+- **Coverage** — share of expected 5-minute slots carrying readings, with the
+  consensus adequacy rule (14 days at >=70%) in mind. A 7-day window
+  under-samples hypoglycaemia because it is episodic.
+- **CV target (<=36%)** beside the number, and a **one-line header summary**
+  matching `ns-cgm-graph`.
+- Metrics now cite their sources (Bergenstal 2018, Battelino 2019).
+
 ## v0.3.0 — 2026-11-30
 
 Pump era. The tool was written for a CGM plus evening-injection history and
