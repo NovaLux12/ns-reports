@@ -275,6 +275,77 @@ class TreatmentDedupeTest(unittest.TestCase):
         self.assertAlmostEqual(r["bolus_units"], 4.1)   # one dose, not three
 
 
+class ResearchFindingsTest(unittest.TestCase):
+    """Three defects found by reading Nightscout's own source and schema docs.
+
+    None were reachable from live data alone, which is why they survived: the
+    live instance happens to use epoch-ms timestamps, a mmol/L profile and a
+    single SMARTGUARD_ACTIVE tuple that happened to be forgiving.
+    """
+
+    def test_srvModified_iso_string_is_understood(self):
+        """Documented as ISO-8601; observed as epoch-ms. Both, or the tiebreak dies."""
+        from ns_reports import _as_epoch_ms
+        self.assertAlmostEqual(_as_epoch_ms("2026-11-30T18:59:39.000Z"),
+                               1796065179000, delta=1)
+        self.assertAlmostEqual(_as_epoch_ms(1796065179000), 1796065179000)
+        self.assertIsNone(_as_epoch_ms("not a date"))
+        self.assertIsNone(_as_epoch_ms(None))
+
+    def test_dedupe_keeps_newest_with_iso_srvmodified(self):
+        same = _ms(2026, 8, 11, 9)
+        entries = [
+            {"date": same, "sgv": 54, "srvModified": "2026-08-11T09:00:00.000Z"},
+            {"date": same, "sgv": 200, "srvModified": "2026-08-11T10:00:00.000Z"},
+        ]
+        unique, removed = dedupe_entries(entries)
+        self.assertEqual(removed, 1)
+        self.assertEqual(unique[0]["sgv"], 200)   # the LATER one
+
+    def test_profile_targets_in_mgdl_are_converted(self):
+        """`target_low: 97` against mmol readings would make every reading a low."""
+        doc = [{"defaultProfile": "p", "store": {"p": {
+            "target_low": "97", "target_high": "180"}}}]
+        s = profile_settings(doc)
+        self.assertAlmostEqual(s["target_low"], 97 / 18.0, places=3)
+        self.assertAlmostEqual(s["target_high"], 10.0, places=3)
+        self.assertTrue(s["units_converted"])
+
+    def test_profile_targets_in_mmol_are_left_alone(self):
+        doc = [{"defaultProfile": "p", "store": {"p": {
+            "target_low": "4.0", "target_high": "10"}}}]
+        s = profile_settings(doc)
+        self.assertEqual((s["target_low"], s["target_high"]), (4.0, 10.0))
+        self.assertFalse(s["units_converted"])
+
+    def test_mgdl_profile_does_not_destroy_tir(self):
+        """The end-to-end consequence: a 6.0 reading must still be in range."""
+        now = _utc(2026, 8, 18)
+        profile = profile_settings([{"defaultProfile": "p", "store": {"p": {
+            "target_low": "97", "target_high": "180"}}}])
+        r = build_report([{"date": _ms(2026, 8, 17, 9), "sgv": 108}], [],
+                         days=7, now=now, profile=profile)
+        self.assertEqual(r["time_in_range_percent"], 100)
+        self.assertEqual(r["lows"], 0)
+        self.assertTrue(r["target_units_converted"])
+
+    def test_safe_basal_is_not_counted_as_active(self):
+        """SAFE_BASAL is engaged-but-fallback; counting it overstates control."""
+        start = _utc(2026, 8, 11, 0)
+        rows = [
+            {"mills": int(start.timestamp() * 1000),
+             "pump": {"autoMode": {"shieldState": "AUTO_BASAL"}}},
+            {"mills": int((start + dt.timedelta(minutes=5)).timestamp() * 1000),
+             "pump": {"autoMode": {"shieldState": "SAFE_BASAL"}}},
+            {"mills": int((start + dt.timedelta(minutes=10)).timestamp() * 1000),
+             "pump": {"autoMode": {"shieldState": "FEATURE_OFF"}}},
+        ]
+        s = pump_summary(rows, start + dt.timedelta(minutes=15), 7)
+        self.assertAlmostEqual(s["smartguard_active_percent"], 33.3, places=1)
+        self.assertAlmostEqual(s["smartguard_fallback_percent"], 33.3, places=1)
+        self.assertIn("SAFE_BASAL", s["states_seen"])
+
+
 class GmCvTest(unittest.TestCase):
     def test_gmi_known_inputs(self):
         # ADA 2018 worked example: mean 154 mg/dL -> GMI ~7.0%
@@ -619,6 +690,7 @@ class BuildReportTest(unittest.TestCase):
             {"window_days", "start_date", "end_date", "readings", "avg_bg_mmol",
              "std_dev_mmol", "gmi_percent", "cv_percent", "time_in_range_percent",
              "lows", "highs", "target_low", "target_high", "target_source",
+             "target_units_converted",
              "timezone", "duplicates_removed", "duplicate_treatments_collapsed",
              "hypo_episodes", "hyper_episodes", "carbs_grams", "carbs_by_type",
              "basal_units", "basal_source", "basal_scheduled_units",
