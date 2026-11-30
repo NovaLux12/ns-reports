@@ -87,7 +87,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 MGDL_TO_MMOL = 18.0
 
