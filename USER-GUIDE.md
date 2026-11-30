@@ -109,6 +109,50 @@ requests are optional: if either fails, the report prints a warning and carries
 on with the defaults, because the glucose half does not depend on them. A
 failure on entries or treatments ends the run with the URL in the message.
 
+## Which number do you actually want?
+
+Nine times out of ten one of four questions brought you here. This is the map.
+
+```mermaid
+flowchart TD
+    Q{"What are you asking?"}
+    Q -->|"How did the week<br/>go overall?"| A["avg_bg_mmol<br/>time_in_range_percent"]
+    Q -->|"Is my control<br/>stable or erratic?"| B["cv_percent<br/>std_dev_mmol"]
+    Q -->|"How much insulin<br/>did I take?"| C["bolus_units<br/>+ bolus_by_type"]
+    Q -->|"How many hypos<br/>did I have?"| D["hypo_episodes<br/>NOT lows"]
+    Q -->|"Was it food or<br/>basal drift?"| E["bolus_by_type ratio<br/>+ carbs_by_type"]
+
+    A --> A1["TIR is the headline;<br/>average hides the spread"]
+    B --> B1["CV under 36% is usually<br/>called stable — it is a<br/>description, not a target"]
+    C --> C1["A pump reports NO basal,<br/>so bolus is not your TDD"]
+    D --> D1["'lows' counts READINGS.<br/>Episodes count EVENTS."]
+    E --> E1["mostly corrections =<br/>basal drift<br/>mostly meals = food-led"]
+```
+
+### Readings versus episodes
+
+This is the distinction people trip over most, and it is the one that changes
+what you do about it.
+
+```mermaid
+flowchart LR
+    subgraph readings["lows = 6 readings"]
+        direction LR
+        R1["3.6"] --> R2["3.4"] --> R3["3.2"] --> R4["3.1"] --> R5["3.5"] --> R6["3.8"]
+    end
+    subgraph episodes["hypo_episodes = 1 episode"]
+        direction LR
+        E1["same six readings,<br/>one continuous run"]
+    end
+    readings -.->|"counts each<br/>reading once"| OUT1["reads as 'six hypos'<br/>if you are not careful"]
+    episodes -.->|"counts the run<br/>once"| OUT2["reads as 'one hypo',<br/>which is what happened"]
+```
+
+A run ends when readings return in range **or** a gap longer than 30 minutes
+appears — two missed 5-minute slots. That is long enough that one dropped packet
+does not split an episode, and short enough that two hypos an hour apart are not
+merged into one.
+
 ## Reading the report
 
 A text run on a pump-fed Nightscout prints a block like this (illustrative
@@ -208,6 +252,31 @@ rate; it is not what was delivered and it is not what SmartGuard actually gave.
 The two are never added together — `basal_source` says which one the number is.
 
 ## Troubleshooting
+
+Start here. Most reports of "it's wrong" are one of five things, and the answer
+is usually visible in the output before you change anything.
+
+```mermaid
+flowchart TD
+    S{"What went wrong?"} --> T1["A total is 0 or<br/>suspiciously low"]
+    S --> T2["It says<br/>'cannot reach'"]
+    S --> T3["A number looks<br/>impossible"]
+    S --> T4["Data is missing<br/>from a long window"]
+    S --> T5["Basal says<br/>'not recorded'"]
+
+    T1 --> A1{"readings also 0?"}
+    A1 -->|yes| B1["The query matched nothing.<br/>Check NS_ENV and the URL.<br/>Treatments filter on created_at,<br/>not the date epoch field."]
+    A1 -->|no| B2["Your event types are outside<br/>the recognised set.<br/>Open an issue with the<br/>eventType values —<br/>no patient data."]
+
+    T2 --> B3["Refused connection, DNS,<br/>or a 30s timeout.<br/>Raise --timeout or check<br/>the address. Exit code 2."]
+
+    T3 --> B4["Check duplicate_treatments_collapsed<br/>first: a sender re-sending rows<br/>inflates every total.<br/>Then check target_units_converted."]
+
+    T4 --> B5["Nightscout caps count silently.<br/>This tool pages on a time cursor.<br/>If a window is short, the server<br/>is returning fewer rows —<br/>verify against the web UI."]
+
+    T5 --> B6["Expected on a pump.<br/>No basal TREATMENTS exist.<br/>The line quotes the profile's<br/>scheduled rate instead.<br/>Scheduled is not delivered."]
+```
+
 
 - **`NS_ENV must point to your Nightscout .env file`** — the variable is
   unset or empty.

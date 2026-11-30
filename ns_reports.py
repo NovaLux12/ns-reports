@@ -33,6 +33,16 @@ corrections.  Both vocabularies are now summed, and a `Combo Bolus` is
 counted from its TOTAL (`enteredinsulin`) rather than its immediate share,
 so an extended bolus is not under-counted by its tail.
 
+TARGET RANGE AND UNITS
+----------------------
+`target_low: 4.0` and `target_low: 97` are the same clinical setting in
+different units, and nothing inside `profile.store` reliably distinguishes them
+(`units` is usually absent). A target above 30 can only be mg/dL — 30 mmol/L is
+540 mg/dL, which no upper target reaches, and no lower target in mg/dL is below
+70 — so such a value is converted and `target_units_converted` records it.
+Without that guard a mg/dL profile would set a 97-180 range against mmol/L
+readings and report every reading as a severe low.
+
 BASAL
 -----
 A pump does not record basal deliveries as treatments, and CareLink does
@@ -126,10 +136,20 @@ NON_TREATMENT_TYPES = ("Sleep",)
 # `dedupe_treatments()` for why this is not the same thing as a real pair.
 DUPLICATE_TREATMENT_SECONDS = 120
 
-# CareLink `shieldState` values that mean SmartGuard is running the basal.
-# Anything else is counted as inactive and its literal value is reported in
-# `pump.states_seen` so an unrecognised state is visible rather than assumed.
-SMARTGUARD_ACTIVE = ("AUTO_BASAL", "SAFE_BASAL")
+# CareLink `shieldState`, from Medtronic's therapyAlgorithmState.autoModeShieldState
+# (carelink-python-client doc): FEATURE_OFF, AUTO_BASAL, SAFE_BASAL.
+#
+#   AUTO_BASAL  closed loop running.
+#   SAFE_BASAL  engaged but delivering a safe fallback — Medtronic ties it to
+#               "waiting for calibration". Counting it as full auto-basal
+#               overstates control, so it is reported as its own figure.
+#   FEATURE_OFF manual / scheduled basal.
+#
+# The field is bridge-defined, so a firmware update can add a value without
+# notice. Anything unrecognised is counted as inactive and surfaced by name in
+# `states_seen`, never silently folded into either bucket.
+SMARTGUARD_ACTIVE = ("AUTO_BASAL",)
+SMARTGUARD_FALLBACK = ("SAFE_BASAL",)
 
 DEFAULT_TIMEOUT = 30
 
@@ -146,6 +166,26 @@ def _as_float(value):
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _as_epoch_ms(value):
+    """Epoch milliseconds from a field that may be a number OR an ISO-8601 string.
+
+    `srvModified`/`srvCreated` are documented as ISO-8601 strings and observed as
+    epoch-ms integers, and they are absent altogether on roughly a quarter of
+    rows. Treating an ISO string with `_as_float` yields None, which makes the
+    dedupe tiebreak silently 0 and turns "newest wins" into "first wins" — a
+    duplicate would then keep the stale copy instead of the current one.
+    """
+    number = _as_float(value)
+    if number is not None:
+        return number
+    if isinstance(value, str):
+        try:
+            return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000
+        except ValueError:
+            return None
+    return None
 
 
 def treatment_units(t: dict) -> float:
@@ -165,8 +205,9 @@ def bolus_units(t: dict) -> float:
     A `Combo Bolus` (dual-wave) is counted from its TOTAL, not its immediate
     share:
 
-      * `enteredinsulin` is what Nightscout's own Care Portal writes as the
-        total, and what AAPS reads for the combo branch — use it when present.
+      * `enteredinsulin` when present. Note this field is NOT in Nightscout's
+        documented v1 treatment schema — it is a Care Portal *form field* name
+        that some writers emit. Use it if it is there, never depend on it.
       * Otherwise reconstruct `insulin` (immediate) + `relative` × duration,
         because `relative` is units per hour and `duration` is minutes.
       * Failing both, fall back to `insulin` alone.
@@ -410,7 +451,7 @@ def dedupe_entries(entries: list) -> tuple:
         if current is None:
             best[key] = e
             continue
-        if (_as_float(e.get("srvModified")) or 0) >= (_as_float(current.get("srvModified")) or 0):
+        if (_as_epoch_ms(e.get("srvModified")) or 0) >= (_as_epoch_ms(current.get("srvModified")) or 0):
             best[key] = e
     ordered = [best[k] for k in sorted(best)]
     return ordered, max(0, len(entries) - len(ordered))
@@ -576,12 +617,29 @@ def profile_settings(doc) -> dict:
 
     settings["found"] = True
     settings["name"] = name or next(iter(store), None)
-    settings["target_low"] = _step_value(active.get("target_low"), DEFAULT_TARGET_LOW)
-    settings["target_high"] = _step_value(active.get("target_high"), DEFAULT_TARGET_HIGH)
+    low = _step_value(active.get("target_low"), DEFAULT_TARGET_LOW)
+    high = _step_value(active.get("target_high"), DEFAULT_TARGET_HIGH)
+
+    # UNIT GUARD. `target_low: 4.0` and `target_low: 97` are the same clinical
+    # setting in different units, and nothing inside `profile.store` reliably
+    # distinguishes them — `units` is usually absent. Taking 97 at face value
+    # against a mmol/L reading makes every reading a near-fatal low and TIR
+    # collapse to 0%, so a target above 30 can only be mg/dL and is converted.
+    # 30 mmol/L = 540 mg/dL: no upper target is ever that high in mmol/L, and no
+    # lower target is ever that low in mg/dL (70 mg/dL is 3.9 mmol/L).
+    if low and low > 30.0:
+        low = low / MGDL_TO_MMOL
+    if high and high > 30.0:
+        high = high / MGDL_TO_MMOL
+    settings["target_low"] = low
+    settings["target_high"] = high
     tz_name = active.get("timezone")
     if isinstance(tz_name, str) and tz_name:
         settings["timezone"] = tz_name
     settings["basal_scheduled_per_day"] = scheduled_basal_per_day(active.get("basal"))
+    raw_low = _as_float(active.get("target_low")) if not isinstance(
+        active.get("target_low"), list) else None
+    settings["units_converted"] = bool(raw_low and raw_low > 30.0)
     return settings
 
 
@@ -677,6 +735,7 @@ def pump_summary(devicestatus: list, now: dt.datetime, days: int) -> "dict | Non
 
     total_weight = sum(w for w, _ in weighted) or 1
     active_weight = 0
+    fallback_weight = 0
     states: dict = {}
     reservoir_values = []
     battery_values = []
@@ -698,6 +757,8 @@ def pump_summary(devicestatus: list, now: dt.datetime, days: int) -> "dict | Non
             active_weight += weight
             if first_active_ms is None or ms < first_active_ms:
                 first_active_ms = ms
+        elif label in SMARTGUARD_FALLBACK:
+            fallback_weight += weight
 
         # A suspension is a LEVEL re-asserted on every row inside the episode,
         # not an edge: counting rows reports one suspend as dozens. Measured on
@@ -732,6 +793,10 @@ def pump_summary(devicestatus: list, now: dt.datetime, days: int) -> "dict | Non
         "model": model,
         "software": software,
         "smartguard_active_percent": pct(active_weight),
+        # Engaged but in Medtronic's safe fallback (typically waiting for a
+        # calibration). Reported apart from active, because adding it would
+        # claim more closed-loop time than the pump actually provided.
+        "smartguard_fallback_percent": pct(fallback_weight),
         "states_seen": {k: pct(v) for k, v in sorted(states.items(), key=lambda kv: -kv[1])},
         "reservoir_units_now": round(reservoir_values[-1], 1) if reservoir_values else None,
         "reservoir_units_min": round(min(reservoir_values), 1) if reservoir_values else None,
@@ -893,6 +958,8 @@ def build_report(entries: list, treatments: list, days: int,
         "target_low": low,
         "target_high": high,
         "target_source": "profile" if profile.get("found") else "default",
+        # True when the profile's targets arrived in mg/dL and were converted.
+        "target_units_converted": bool(profile.get("units_converted")),
         "timezone": timezone_name or profile.get("timezone") or "UTC",
         "duplicates_removed": duplicates,
         "duplicate_treatments_collapsed": treatments_collapsed,
