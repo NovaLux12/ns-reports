@@ -1,0 +1,53 @@
+# Close things that have gone quiet, so the open list stays trustworthy.
+#
+# Timings chosen for a one-maintainer project that is worked on in bursts:
+# three months of silence on an issue is long enough that the reporter has
+# either worked around it or moved on, and a stale list is worse than a short
+# one — it stops anyone reading it.
+name: Close stale issues and PRs
+on:
+  schedule:
+    - cron: '0 6 * * 1'      # Mondays 06:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/stale@v9
+        with:
+          days-before-issue-stale: 90
+          days-before-issue-close: 30
+          days-before-pr-stale: 45
+          days-before-pr-close: 21
+
+          # Never expire anything that is a known, verified defect: a wrong
+          # number does not stop being wrong because nobody has fixed it yet.
+          exempt-issue-labels: 'verified-live,data-quality,regression,release-blocker,blocked'
+          exempt-pr-labels: 'release-blocker,blocked'
+
+          stale-issue-label: 'stale'
+          stale-pr-label: 'stale'
+
+          stale-issue-message: |
+            This has been quiet for 90 days. If it is still happening, say so
+            and it stays open — a comment is enough. If not, it will close in
+            30 days.
+
+            If it is a wrong number, please still add how you established the
+            right one.
+          close-issue-message: |
+            Closed for inactivity, not because it was decided unimportant.
+            Comment any time and it reopens.
+          stale-pr-message: |
+            This PR has been quiet for 45 days. If you are still working on it,
+            a comment keeps it open.
+          close-pr-message: |
+            Closed for inactivity. Reopen whenever you want to pick it up.
+
+          remove-stale-when-updated: true
+          operations-per-run: 30

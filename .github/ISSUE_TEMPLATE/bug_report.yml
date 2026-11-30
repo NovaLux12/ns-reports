@@ -1,0 +1,110 @@
+name: Bug report
+description: A number is wrong, a run fails, or the output is misleading
+title: 'bug: '
+labels: ['bug', 'needs-reproduction']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste real health data.** No readings, doses, or timestamps that
+        identify a day. Redact or synthesise — this repository is public.
+
+  - type: textarea
+    id: command
+    attributes:
+      label: What you ran
+      description: The exact command, and the version.
+      value: |
+        ```
+        python3 ns-reports.py --days 7
+        ```
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `ns-reports --version` or `python3 -c "import ns_reports; print(ns_reports.__version__)"`
+      placeholder: "0.3.0"
+    validations:
+      required: true
+
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: Output of `python3 --version`
+      placeholder: "3.11.9"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem is it?
+      options:
+        - A number in the report is wrong or misleading
+        - The run failed
+        - The output is right but hard to understand
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the report?
+      description: Pick the closest. This adds the matching `area:` label.
+      options:
+        - 'area: totals — bolus, basal or carbs'
+        - 'area: schema — an event type is missing or misread'
+        - 'area: paging — data missing from a long window'
+        - 'area: profile — target range, timezone, scheduled basal'
+        - 'area: devicestatus — the pump block'
+        - 'Not sure'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and how you worked it out
+      description: |
+        Counted it by hand, compared with another tool, or the value is plainly
+        impossible — say which. "I expected 7.0" is much less useful than
+        "the pump shows 12.6 U on board and this says 37.8".
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The full output, redacted. Or the exact error message.
+      render: shell
+    validations:
+      required: true
+
+  - type: dropdown
+    id: feeder
+    attributes:
+      label: What feeds your Nightscout?
+      description: This changes which event types and fields exist in your data.
+      multiple: true
+      options:
+        - A pump via CareLink (carelink-bridge)
+        - A pump via Loop
+        - A pump via AAPS
+        - Entered by hand
+        - Dexcom / Libre share, nothing else
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: nsversion
+    attributes:
+      label: Nightscout version, and self-hosted or hosted?
+      placeholder: "15.0.9, self-hosted"
+    validations:
+      required: false

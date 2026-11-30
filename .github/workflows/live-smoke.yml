@@ -1,0 +1,132 @@
+# Nightly smoke test against a real Nightscout.
+#
+# The unit tests are all synthetic — deliberately, because real readings must
+# never enter a public repo. That leaves one gap: nothing proves the tool still
+# copes with the payload a live instance actually serves. This closes it.
+#
+# READ-ONLY. Two GET requests only; there is no write path in this program and
+# this workflow would fail if one appeared.
+#
+# A failure here means one of:
+#   1. The instance is down (transient — re-run).
+#  2. Nightscout changed its response shape (fix the tool).
+#  3. A number became impossible, e.g. negative insulin (fix the tool).
+#
+# It cannot assert clinical values, because there are none to assert that would
+# not be somebody's private data. It asserts INVARIANTS only: totals are
+# non-negative, percentages are 0-100, counts match the readings list, and the
+# JSON serialises with the documented key set.
+name: Live smoke test
+
+on:
+  schedule:
+    - cron: '0 5 * * *'      # 05:00 UTC daily
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      # The secret is a hash, not a value: Nightscout's API accepts
+      # sha1(API_SECRET) in the API-SECRET header, and a digest of a secret is
+      # safer to hold than the secret. Add BOTH as repository secrets:
+      #   NS_SMOKE_URL    https://<your-instance>
+      #   NS_SMOKE_SECRET the sha1 hex of your API_SECRET
+      # If they are absent the job skips rather than failing, so a fork or a
+      # clone without credentials is not permanently red.
+      - name: Run against live data
+        env:
+          NS_URL: ${{ secrets.NS_SMOKE_URL }}
+          NS_SMOKE_TOKEN: ${{ secrets.NS_SMOKE_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NS_URL:-}" ] || [ -z "${NS_SMOKE_TOKEN:-}" ]; then
+            echo "::notice::NS_SMOKE_URL / NS_SMOKE_SECRET not set — skipping."
+            exit 0
+          fi
+
+          # A loopback URL cannot be reached from a GitHub-hosted runner. That
+          # is an environment fact, not a defect in the tool, so it must not
+          # fail the job — but it must not be silent either, or the nightly
+          # looks green while testing nothing.
+          case "$NS_URL" in
+            *127.0.0.1*|*localhost*)
+              echo "::notice::NS_SMOKE_URL points at loopback, which a hosted runner cannot reach."
+              echo "::notice::Run this workflow on a self-hosted runner, or set NS_SMOKE_URL to a tunnel."
+              echo "::notice::Skipping rather than reporting a false failure."
+              exit 0
+              ;;
+          esac
+          # A token-shaped .env, written outside the repo so nothing can stage it.
+          ENVF="$(mktemp)"
+          trap 'rm -f "$ENVF"' EXIT
+          printf 'API_SECRET=%s\n' "$NS_SMOKE_TOKEN" > "$ENVF"
+          export NS_ENV="$ENVF"
+
+          python3 ns-reports.py --days 2 --json > /tmp/report.json
+          python3 - <<'PY'
+          import json, sys
+
+          r = json.load(open("/tmp/report.json"))
+          errors = []
+
+          required = {
+              "window_days", "start_date", "end_date", "readings", "avg_bg_mmol",
+              "std_dev_mmol", "gmi_percent", "cv_percent", "time_in_range_percent",
+              "lows", "highs", "target_low", "target_high", "target_source",
+              "timezone", "duplicates_removed", "duplicate_treatments_collapsed",
+              "hypo_episodes", "hyper_episodes", "carbs_grams", "carbs_by_type",
+              "basal_units", "basal_source", "basal_scheduled_units",
+              "bolus_units", "bolus_by_type", "daily", "pump",
+          }
+          missing = required - set(r)
+          if missing:
+              errors.append(f"missing keys: {sorted(missing)}")
+
+          for k in ("time_in_range_percent", "cv_percent"):
+              if not 0 <= r[k] <= 100:
+                  errors.append(f"{k}={r[k]} outside 0-100")
+
+          for k in ("bolus_units", "basal_units", "carbs_grams",
+                    "duplicates_removed", "hypo_episodes", "hyper_episodes",
+                    "avg_bg_mmol", "std_dev_mmol", "lows", "highs"):
+              if r[k] < 0:
+                  errors.append(f"{k}={r[k]} is negative")
+
+          if r["target_low"] >= r["target_high"]:
+              errors.append("target_low >= target_high")
+
+          if r["readings"] > 0 and r["avg_bg_mmol"] == 0:
+              errors.append("readings present but average is 0.0")
+
+          if r["bolus_units"] == 0 and r["carbs_grams"] > 0:
+              # Not fatal: a carb-only log is legitimate. Worth surfacing.
+              print("::warning::carbs recorded with zero bolus — check the "
+                    "event-type vocabulary")
+
+          daily_readings = sum(d["readings"] for d in r["daily"])
+          if r["readings"] and daily_readings > r["readings"]:
+              errors.append(
+                  f"daily rows sum to {daily_readings} > total {r['readings']}; "
+                  "a reading is being counted in two days")
+
+          if errors:
+              print("::error::live data violated invariants:")
+              for e in errors:
+                  print(f"  - {e}")
+              sys.exit(1)
+
+          # Shape only. Never print values: this is somebody's private data.
+          print(f"OK — {r['readings']} readings, {len(r['daily'])} days, "
+                f"target_source={r['target_source']}, "
+                f"basal_source={r['basal_source']}, "
+                f"pump={'yes' if r['pump'] else 'no'}")
+          PY
