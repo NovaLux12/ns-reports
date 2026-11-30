@@ -275,6 +275,60 @@ class TreatmentDedupeTest(unittest.TestCase):
         self.assertAlmostEqual(r["bolus_units"], 4.1)   # one dose, not three
 
 
+class BoundaryTest(unittest.TestCase):
+    """The 70 mg/dL off-by-one: a reading that DISPLAYS 3.9 must BE in range.
+
+    sgv is integer mg/dL shown to one decimal; thresholds are mmol/L. 70/18 is
+    3.8889, which displays "3.9" but is less than 3.9, so a plain comparison
+    called it a low. 180 divides exactly, so only the bottom edge was wrong —
+    and asymmetrically, which is why it survived. Measured: 41 such readings in
+    a 90-day window.
+    """
+
+    def test_70_mgdl_is_in_range_and_displays_as_3_9(self):
+        from ns_reports import in_range, is_low, mmol
+        v = mmol(70)
+        self.assertEqual(round(v, 1), 3.9)          # what the user sees
+        self.assertTrue(in_range(v, 3.9, 10.0))     # so it must be in range
+        self.assertFalse(is_low(v, 3.9))
+
+    def test_69_mgdl_is_still_a_low(self):
+        from ns_reports import in_range, is_low, mmol
+        v = mmol(69)
+        self.assertEqual(round(v, 1), 3.8)
+        self.assertFalse(in_range(v, 3.9, 10.0))
+        self.assertTrue(is_low(v, 3.9))
+
+    def test_180_mgdl_high_boundary_is_unchanged(self):
+        from ns_reports import in_range, is_high, mmol
+        v = mmol(180)
+        self.assertTrue(in_range(v, 3.9, 10.0))
+        self.assertFalse(is_high(v, 10.0))
+        self.assertTrue(is_high(mmol(181), 10.0))
+
+    def test_in_range_low_and_high_are_exact_complements(self):
+        from ns_reports import in_range, is_high, is_low, mmol
+        for mgdl in range(60, 200):
+            v = mmol(mgdl)
+            low, high = is_low(v, 3.9), is_high(v, 10.0)
+            self.assertFalse(low and high, mgdl)
+            self.assertEqual(in_range(v, 3.9, 10.0), not (low or high), mgdl)
+
+    def test_episode_count_matches_reading_count_at_the_boundary(self):
+        from ns_reports import count_episodes
+        entries = [{"date": _ms(2026, 8, 11, 9, m), "sgv": 70} for m in (0, 5, 10)]
+        hypo, _ = count_episodes(entries, 3.9, 10.0)
+        self.assertEqual(hypo, 0)   # 70 mg/dL is not a low
+
+    def test_daily_breakdown_agrees_with_the_total(self):
+        now = _utc(2026, 8, 18)
+        entries = [{"date": _ms(2026, 8, 17, 9, m), "sgv": 70} for m in (0, 5, 10)]
+        r = build_report(entries, [], days=7, now=now)
+        self.assertEqual(r["lows"], 0)
+        self.assertEqual(r["daily"][0]["lows"], 0)
+        self.assertEqual(r["time_in_range_percent"], 100)
+
+
 class ResearchFindingsTest(unittest.TestCase):
     """Three defects found by reading Nightscout's own source and schema docs.
 
@@ -619,7 +673,11 @@ class DailyBreakdownTest(unittest.TestCase):
             {"date": _ms(2026, 8, 11, 6), "sgv": 72},    # 4.0 mmol, in range
             {"date": _ms(2026, 8, 11, 9), "sgv": 178},   # 9.89 mmol, in range
             {"date": _ms(2026, 8, 11, 12), "sgv": 181},  # 10.06 mmol, high
-            {"date": _ms(2026, 8, 12, 8), "sgv": 70},    # 3.89 mmol, low
+            # 68 mg/dL = 3.78 mmol/L, displays 3.8 — unambiguously a low.
+            # This fixture used to be 70 mg/dL, which DISPLAYS as 3.9 and was
+            # nonetheless counted as a low: the test encoded the boundary bug it
+            # should have caught (see BoundaryTest).
+            {"date": _ms(2026, 8, 12, 8), "sgv": 68},
             {"date": None, "sgv": 100},                  # no date -> skipped
             {"date": _ms(2026, 8, 12, 10), "sgv": None},  # no sgv -> skipped
         ]
@@ -634,7 +692,7 @@ class DailyBreakdownTest(unittest.TestCase):
         self.assertEqual(d1["highs"], 1)
 
         self.assertEqual(d2["readings"], 1)
-        self.assertAlmostEqual(d2["avg_bg_mmol"], 3.9)
+        self.assertAlmostEqual(d2["avg_bg_mmol"], 3.8)
         self.assertEqual(d2["tir_percent"], 0)
         self.assertEqual(d2["lows"], 1)
         self.assertEqual(d2["highs"], 0)

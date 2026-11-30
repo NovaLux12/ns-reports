@@ -401,9 +401,40 @@ def mmol(bg_mgdl: float) -> float:
     return bg_mgdl / MGDL_TO_MMOL
 
 
+# Readings are stored as INTEGER mg/dL and displayed at one decimal place, but
+# the thresholds are mmol/L. The two do not line up: 70 mg/dL is 3.8889 mmol/L
+# and DISPLAYS as "3.9", while a plain `v < 3.9` test calls it a low. 180 divides
+# exactly, so only the bottom edge is wrong — and asymmetrically, which is why it
+# survived. Measured: 41 such readings in 90 days.
+#
+# The fix is to compare with a half-display-step tolerance, so anything that
+# DISPLAYS as the boundary is treated as the boundary. 0.05 is half of the one
+# decimal place the report prints; `low - EPSILON` is the largest value that
+# still rounds to `low`.
+DISPLAY_STEP = 0.1
+EPSILON = DISPLAY_STEP / 2.0
+
+
 def in_range(bg_mmol: float, low: float = DEFAULT_TARGET_LOW,
              high: float = DEFAULT_TARGET_HIGH) -> bool:
-    return low <= bg_mmol <= high
+    """Target-range test, inclusive at both ends and consistent with the display.
+
+    A reading is in range when it ROUNDS to a value inside `[low, high]`, not
+    only when the unrounded figure does. Without that, a value displaying `3.9`
+    could be classified low, and the number on the axis would contradict the
+    colour of the trace.
+    """
+    return (low - EPSILON) <= bg_mmol <= (high + EPSILON)
+
+
+def is_low(bg_mmol: float, low: float = DEFAULT_TARGET_LOW) -> bool:
+    """Below range, using the same tolerance as `in_range` — the exact complement."""
+    return bg_mmol < (low - EPSILON)
+
+
+def is_high(bg_mmol: float, high: float = DEFAULT_TARGET_HIGH) -> bool:
+    """Above range, using the same tolerance as `in_range` — the exact complement."""
+    return bg_mmol > (high + EPSILON)
 
 
 # ---------------------------------------------------------------------------
@@ -504,12 +535,12 @@ def count_episodes(entries: list, low: float, high: float,
         broken = prev_ms is not None and ms - prev_ms > gap_ms
         if broken:
             in_hypo = in_hyper = False
-        if bg < low:
+        if is_low(bg, low):
             if not in_hypo:
                 hypo += 1
                 in_hypo = True
             in_hyper = False
-        elif bg > high:
+        elif is_high(bg, high):
             if not in_hyper:
                 hyper += 1
                 in_hyper = True
@@ -846,8 +877,8 @@ def _daily_rows_from_buckets(by_day: dict, low: float = DEFAULT_TARGET_LOW,
             "readings": len(vals),
             "avg_bg_mmol": round(statistics.mean(vals), 1),
             "tir_percent": round(tir),
-            "lows": sum(1 for b in vals if b < low),
-            "highs": sum(1 for b in vals if b > high),
+            "lows": sum(1 for b in vals if is_low(b, low)),
+            "highs": sum(1 for b in vals if is_high(b, high)),
         })
     return rows
 
@@ -896,8 +927,8 @@ def _bg_stats(bgs_mmol: list, low: float, high: float) -> dict:
         "avg": avg,
         "std": std,
         "tir": tir,
-        "lows": sum(1 for b in bgs_mmol if b < low),
-        "highs": sum(1 for b in bgs_mmol if b > high),
+        "lows": sum(1 for b in bgs_mmol if is_low(b, low)),
+        "highs": sum(1 for b in bgs_mmol if is_high(b, high)),
     }
 
 
@@ -1273,8 +1304,8 @@ def entry_series(entries: list) -> list:
 def _render_extremes(bgs_mmol: list, low: float = DEFAULT_TARGET_LOW,
                      high: float = DEFAULT_TARGET_HIGH) -> list:
     """Lowest/highest reading blocks for the text report."""
-    lows = sorted(b for b in bgs_mmol if b < low)
-    highs = sorted((b for b in bgs_mmol if b > high), reverse=True)
+    lows = sorted(b for b in bgs_mmol if is_low(b, low))
+    highs = sorted((b for b in bgs_mmol if is_high(b, high)), reverse=True)
     lines: list = []
     if lows:
         lines.append("")
