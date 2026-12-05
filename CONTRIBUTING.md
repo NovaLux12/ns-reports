@@ -1,6 +1,6 @@
 # Contributing to ns-reports
 
-ns-reports is part of [Loopwise Health](https://loopwise.uk) — it reads Nightscout
+ns-reports reads Nightscout
 data and produces weekly Nightscout reports. **Python standard library only: no runtime
 dependencies, and please keep it that way.** That constraint is the point of the
 project: it has to keep working on whatever Python a T1D's own machine has, for

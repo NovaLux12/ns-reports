@@ -363,6 +363,4 @@ decision stays with you and your diabetes team.
 
 ## License
 
-MIT — see [LICENSE](./LICENSE). Part of
-[Loopwise Health](https://loopwise.uk) — research and educational tooling
-only.
+MIT — see [LICENSE](./LICENSE). Research and educational tooling only.
